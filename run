@@ -8,6 +8,24 @@ PREFIX="${PREFIX:-/usr}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$HERE/build/qemu-$QEMU_VERSION"
 
+# The kernel module comes first: it is what breaks after a kernel update, and
+# building it takes seconds instead of the whole QEMU build.
+echo "==> kvm-hypercall-patch DKMS module for kernel $(uname -r)"
+cd "$HERE/kvm-hypercall-patch"
+sudo dkms remove kvm-hypercall-patch/1.0 --all 2>/dev/null || true
+sudo dkms install .
+
+echo "Persisting module load at boot"
+echo kvm-hypercall-patch | sudo tee /etc/modules-load.d/kvm-hypercall-patch.conf >/dev/null
+if lsmod | grep -q hypercall; then
+    # Unloading a live hook would change behaviour for a running VM.
+    echo "Module already loaded; the new build takes effect after a reboot"
+    echo "(or with the VM off: sudo rmmod kvm-hypercall-patch && sudo modprobe kvm-hypercall-patch)"
+else
+    sudo modprobe kvm-hypercall-patch || true
+fi
+
+echo "==> QEMU $QEMU_VERSION"
 mkdir -p "$HERE/build"
 cd "$HERE/build"
 
@@ -38,13 +56,6 @@ export LDFLAGS="-flto=auto -Wl,-O2 -Wl,--as-needed"
 make -j"$(nproc)"
 sudo make install
 
-echo "Installing kvm-hypercall-patch DKMS module"
-cd "$HERE/kvm-hypercall-patch"
-sudo dkms remove kvm-hypercall-patch/1.0 --all 2>/dev/null || true
-sudo dkms install .
-
-echo "Persisting module load at boot"
-echo kvm-hypercall-patch | sudo tee /etc/modules-load.d/kvm-hypercall-patch.conf >/dev/null
-sudo modprobe kvm-hypercall-patch || true
-
 echo "Done. Fully shut down and restart the VM so it uses the new QEMU."
+echo "Check the hook without root:"
+echo "  cc -O2 -o /tmp/hypercall-ud-check tests/hypercall-ud-check.c && /tmp/hypercall-ud-check"
