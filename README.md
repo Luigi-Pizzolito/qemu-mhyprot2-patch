@@ -39,6 +39,34 @@ lsmod | grep hypercall
 sudo dmesg | grep -i "hypercall ud hook"
 ```
 
+`dmesg` only shows that the hook was registered. To check that it really
+intercepts guest hypercalls, run the small KVM test in `tests/` (needs access to
+`/dev/kvm`, not root):
+
+```bash
+cc -O2 -o /tmp/hypercall-ud-check tests/hypercall-ud-check.c
+/tmp/hypercall-ud-check   # PASS = #UD, FAIL = KVM emulated the hypercall
+```
+
+## Kernel notes
+
+The module hooks `kvm_emulate_hypercall()` through ftrace and queues #UD with
+`kvm_queue_exception()`. Since Linux 7.x, KVM keeps those prototypes out of the
+headers that out-of-tree modules see: the module declares `kvm_queue_exception()`
+itself and finds `kvm_emulate_hypercall()` by name with a kprobe. If a kernel
+changes either signature, the declaration is what needs updating.
+
+`kvm_emulate_hypercall()` takes one argument (`struct kvm_vcpu *`) on 7.x and the
+replacement stub matches that shape; its internal helper
+`____kvm_emulate_hypercall()` is the one that takes `(vcpu, cpl,
+complete_hypercall)`. The return value must stay `1`, which is KVM's "resume the
+guest" result, so the queued #UD is actually delivered.
+
+`modpost` prints `uses symbol 'kvm_queue_exception' from namespace
+'module:kvm-amd,kvm-intel', but does not import it` on 7.x and that is expected:
+7.x derives an implicit namespace for every symbol a module exports, and it
+cannot be imported explicitly. The module still links and loads.
+
 ## Layout
 
 | Path | Purpose |
@@ -49,6 +77,7 @@ sudo dmesg | grep -i "hypercall ud hook"
 | `configs/samuil1337.xml` | Example libvirt domain |
 | `ssdt1.dat` | Optional ACPI table adding a fake laptop battery (load with `-acpitable file=ssdt1.dat`); not referenced by the example config |
 | `run` | Build and install script |
+| `tests/hypercall-ud-check.c` | Runs a throwaway KVM guest that does one hypercall, to confirm the hook is live |
 
 Other QEMU versions: add a `qemu-<version>.patch` and run `QEMU_VERSION=<version> ./run`.
 Other versions usually need their patch ported by hand, since some string hunks move between releases.
